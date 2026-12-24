@@ -48,7 +48,9 @@ html,body{overscroll-behavior:none}
     <audio id="voice" autoplay></audio>
 
     <div id="monBox" hidden>
+      <div id="battery">Camera battery: waiting…</div>
       <button id="talk">Hold to talk</button>
+      <button id="snap">Save snapshot</button>
       <div class="row">
         <button id="siren">Siren on</button>
         <button id="torch">Flashlight on</button>
@@ -74,6 +76,7 @@ const options = TURN.length
   : {};
 
 let peer, conn, call, stream, mic, audioCtx, sirenNodes, wakeLock;
+let battery, offline = false;
 let role, facing = 'environment', lastSeen = 0, retryAt = 0, torchOn = false, sirenOn = false;
 
 const status = text => $('status').textContent = text;
@@ -84,6 +87,25 @@ const load = k => { try { return localStorage.getItem(k); } catch (e) { return n
 function newCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   return [...crypto.getRandomValues(new Uint8Array(8))].map(n => chars[n % 32]).join('');
+}
+
+if (navigator.getBattery) navigator.getBattery().then(b => battery = b);
+
+function beep() {
+  audioCtx.resume();
+  const o = audioCtx.createOscillator();
+  o.frequency.value = 660;
+  o.connect(audioCtx.destination);
+  o.start();
+  o.stop(audioCtx.currentTime + 0.4);
+  if (navigator.vibrate) navigator.vibrate(300);
+}
+
+function checkOffline() {
+  if (role !== 'mon' || !lastSeen || Date.now() - lastSeen < 10000) return;
+  offline = true;
+  status('Camera offline! Retrying…');
+  beep();
 }
 
 async function keepAwake() {
@@ -155,7 +177,8 @@ function openCameraPeer(code) {
 
 async function onCommand(msg) {
   lastSeen = Date.now();
-  if (msg.type === 'ping') send({ type: 'pong', siren: sirenOn, torch: torchOn });
+  if (msg.type === 'ping') send({ type: 'pong', siren: sirenOn, torch: torchOn,
+    level: battery && Math.round(battery.level * 100), charging: battery && battery.charging });
   if (msg.type === 'siren') { setSiren(msg.on); send({ type: 'siren', on: sirenOn }); }
   if (msg.type === 'torch') {
     const track = stream.getVideoTracks()[0];
@@ -191,6 +214,7 @@ async function startViewer() {
   if (code.length !== 8) return alert('Enter the 8-character code shown on the camera phone.');
   save('cctvPair', code);
   show('mon');
+  audioCtx = new AudioContext();
   $('monBox').hidden = false;
   try {
     mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
@@ -226,6 +250,9 @@ function connect(code) {
   c.on('open', () => lastSeen = Date.now());
   c.on('data', msg => {
     lastSeen = Date.now();
+    if (offline) { offline = false; status('Live'); }
+    if (msg.level !== undefined) $('battery').textContent = 'Camera battery: ' + msg.level + '%' +
+      (msg.charging ? ', charging' : ', NOT charging');
     if (msg.type === 'notorch') return status('This camera has no flashlight. Switch to the back camera.');
     if ('siren' in msg) setButton('siren', msg.siren, 'Siren');
     if ('torch' in msg) setButton('torch', msg.torch, 'Flashlight');
@@ -274,6 +301,18 @@ $('sound').onclick = () => {
   $('video').muted = muted;
   $('sound').textContent = muted ? 'Unmute sound' : 'Mute sound';
 };
+$('snap').onclick = () => {
+  const v = $('video');
+  if (!v.videoWidth) return status('No picture to save yet.');
+  const canvas = document.createElement('canvas');
+  canvas.width = v.videoWidth;
+  canvas.height = v.videoHeight;
+  canvas.getContext('2d').drawImage(v, 0, 0);
+  const link = document.createElement('a');
+  link.href = canvas.toDataURL('image/jpeg', 0.9);
+  link.download = 'cctv-' + new Date().toISOString().replace(/[:.]/g, '-') + '.jpg';
+  link.click();
+};
 $('video').onclick = () => $('video').play();
 $('talk').onpointerdown = e => { $('talk').setPointerCapture(e.pointerId); talk(true); };
 $('talk').onpointerup = $('talk').onpointercancel = () => talk(false);
@@ -281,6 +320,7 @@ $('talk').oncontextmenu = e => e.preventDefault();
 
 setInterval(() => {
   if (!peer) return;
+  checkOffline();
   if (peer.destroyed) {            // start afresh after a fatal network error
     if (role === 'cam') openCameraPeer(load('cctvCode'));
     else openViewerPeer(load('cctvPair'));
@@ -295,6 +335,7 @@ setInterval(() => {
 document.addEventListener('visibilitychange', async () => {
   if (document.hidden || !role) return;
   keepAwake();
+  if (role === 'mon' && lastSeen) lastSeen = Date.now();   // no false alarm on return
   if (role === 'cam' && stream && stream.getTracks().some(t => t.readyState === 'ended')) await getCamera();
 });
 if (load('cctvMode') === 'cam') startCamera();   // resume after a reload or restart

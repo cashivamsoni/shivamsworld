@@ -32,6 +32,14 @@ small{color:var(--mute)}
 #talk{touch-action:none}
 html,body{overscroll-behavior:none}
 #dark{position:fixed;inset:0;background:#000;color:#555;display:grid;place-items:center;touch-action:none}
+.switch{width:52px;text-align:center;font-size:.7rem;cursor:pointer}
+.switch input{position:absolute;opacity:0;width:1px;margin:0;padding:0}
+.switch i{display:block;width:44px;height:26px;margin:9px auto 11px;border-radius:13px;background:var(--mute);position:relative}
+.switch i::after{content:"";position:absolute;width:20px;height:20px;top:3px;left:3px;border-radius:50%;background:#fff;transition:left .15s}
+.switch input:checked+i{background:var(--main)}
+.switch input:checked+i::after{left:21px}
+.switch input:focus-visible+i{outline:2px solid var(--ink)}
+.switch span{display:block}
 </style>
 </head>
 <body>
@@ -58,7 +66,7 @@ html,body{overscroll-behavior:none}
       <div id="monBox" hidden>
         <div id="battery">Camera battery: waiting…</div>
         <button id="talk"></button><button id="siren"></button><button id="torch"></button>
-        <button id="sound"></button><button id="snap"></button><button id="saver"></button>
+        <button id="sound"></button><button id="snap"></button><label class="switch"><input type="checkbox" id="hd" role="switch"><i></i><span>HD</span></label>
       </div>
       <button id="flip" hidden></button><button id="dim" hidden></button><button id="stop"></button>
     </div>
@@ -138,7 +146,6 @@ const ICONS = {
   snap: ['Photo', 'M3 8h4l2-3h6l2 3h4v12H3z M9 13a3 3 0 1 0 6 0a3 3 0 1 0-6 0'],
   flip: ['Flip', 'M4 10a8 8 0 0 1 14-4l2 2 M20 3v5h-5 M20 14a8 8 0 0 1-14 4l-2-2 M4 21v-5h5'],
   dim: ['Black', 'M20 14A8 8 0 1 1 10 4a7 7 0 0 0 10 10z'],
-  saver: ['HD', 'M12 3v12 M7 11l5 5 5-5 M5 21h14'],
   stop: ['Stop', 'M7 7h10v10H7z']
 };
 for (const [id, [name, path]] of Object.entries(ICONS))
@@ -404,16 +411,10 @@ $('snap').onclick = () => {
   link.download = 'cctv-' + new Date().toISOString().replace(/[:.]/g, '-') + '.jpg';
   link.click();
 };
-function showSaver(on) {
-  $('saver').classList.toggle('on', on);
-  label('saver', on ? '360p' : 'HD');
-}
-showSaver(load('cctvSaver') === '1');
-$('saver').onclick = () => {
-  const on = !$('saver').classList.contains('on');
-  save('cctvSaver', on ? '1' : '');
-  showSaver(on);
-  send({ type: 'ping', saver: on });
+$('hd').checked = load('cctvHD') === '1';
+$('hd').onchange = () => {
+  save('cctvHD', $('hd').checked ? '1' : '');
+  send({ type: 'ping', saver: !$('hd').checked });
 };
 $('video').onclick = () => $('video').play();
 $('talk').onpointerdown = e => { $('talk').setPointerCapture(e.pointerId); talk(true); };
@@ -431,7 +432,7 @@ setInterval(() => {
   }
   if (peer.disconnected) peer.reconnect();
   if (role !== 'mon' || !peer.open) return;
-  send({ type: 'ping', saver: load('cctvSaver') === '1' });
+  send({ type: 'ping', saver: !$('hd').checked });
   if (Date.now() - lastSeen > 12000 && Date.now() - retryAt > 12000) connect(load('cctvPair') || $('pair').value.trim().toUpperCase());
 }, 3000);
 

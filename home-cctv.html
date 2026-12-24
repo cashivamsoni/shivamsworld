@@ -329,14 +329,26 @@ function openViewerPeer(code) {
     call = incoming;
     call.answer(mic);
     call.on('stream', remote => {
-      $('video').srcObject = remote;
-      $('video').play().catch(() => status('Tap the video to start it.'));
+      playLive(remote);
       status('Live');
     });
   });
   peer.on('error', e => status(e.type === 'peer-unavailable'
     ? 'Camera not found. Check the code. Retrying…'
     : 'Connection problem: ' + e.type + '. Retrying…'));
+}
+
+// Starts the picture without a tap. If the browser blocks sound, it starts muted.
+function playLive(remote) {
+  const video = $('video');
+  if (video.srcObject !== remote) video.srcObject = remote;
+  video.play().catch(e => {
+    if (e.name !== 'NotAllowedError') return;   // a newer stream replaced this one
+    video.muted = true;
+    $('sound').classList.add('on');
+    label('sound', 'Muted');
+    video.play().catch(() => status('Tap the video to start it.'));
+  });
 }
 
 function connect(code) {

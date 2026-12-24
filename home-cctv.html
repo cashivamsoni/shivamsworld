@@ -40,6 +40,14 @@ html,body{overscroll-behavior:none}
 .switch input:checked+i::after{left:21px}
 .switch input:focus-visible+i{outline:2px solid var(--ink)}
 .switch span{display:block}
+.top{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.top .switch{margin-left:auto;display:flex;align-items:center;gap:6px;width:auto;font-size:.85rem;font-weight:600}
+.top .switch i{margin:0}
+#dot{width:12px;height:12px;border-radius:50%;background:#f03e3e;animation:pulse 1.4s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 #f03e3ecc}100%{box-shadow:0 0 0 9px #f03e3e00}}
+@media (prefers-reduced-motion:reduce){#dot{animation:none}}
+.green{color:#2b8a3e}.yellow{color:#946800}.orange{color:#c2410c}.red{color:#c92a2a}
+@media (prefers-color-scheme:dark){.green{color:#51cf66}.yellow{color:#ffd43b}.orange{color:#ff922b}.red{color:#ff6b6b}}
 </style>
 </head>
 <body>
@@ -54,7 +62,7 @@ html,body{overscroll-behavior:none}
   </section>
 
   <section id="app" hidden>
-    <div id="status">Starting…</div>
+    <div class="top"><b id="dot" hidden></b><div id="status">Starting…</div><label class="switch" id="hdBox" hidden><input type="checkbox" id="hd" role="switch"><i></i><span>HD</span></label></div>
     <div id="codeBox" hidden>
       <div id="code"></div>
       <small>Type this code on the other phone. Keep this page open, the screen on and the charger plugged in.</small>
@@ -66,7 +74,7 @@ html,body{overscroll-behavior:none}
       <div id="monBox" hidden>
         <div id="battery">Camera battery: waiting…</div>
         <button id="talk"></button><button id="siren"></button><button id="torch"></button>
-        <button id="sound"></button><button id="snap"></button><label class="switch"><input type="checkbox" id="hd" role="switch"><i></i><span>HD</span></label>
+        <button id="sound"></button><button id="snap"></button>
       </div>
       <button id="flip" hidden></button><button id="dim" hidden></button><button id="stop"></button>
     </div>
@@ -299,6 +307,8 @@ async function startViewer() {
   if (code.length !== 8) return alert('Enter the 8-character code shown on the camera phone.');
   save('cctvPair', code);
   show('mon');
+  $('hdBox').hidden = false;
+  watchFrames();
   $('flip').hidden = false;
   audioCtx = new AudioContext();
   $('monBox').hidden = false;
@@ -338,20 +348,30 @@ function connect(code) {
     lastSeen = Date.now();
     if (msg.type === 'full') { lastSeen = 0; return status('Two viewers are already watching. Retrying…'); }
     if (offline) { offline = false; status('Live'); }
-    if (msg.level !== undefined) $('battery').textContent = 'Camera battery: ' + msg.level + '%' +
-      (msg.charging ? ', charging' : ', NOT charging');
-    if (msg.facing) camFacing = msg.facing;
-    if (msg.type === 'pong' && !faceSent) {   // re-apply this viewer's choice after connecting
-      faceSent = true;
-      const want = load('cctvWant');
-      if (want && want !== camFacing) send({ type: 'face', facing: want });
-    }
+    if (typeof msg.level === 'number') showBattery(msg.level, msg.charging);
     if (msg.type === 'notorch') return status('This camera has no flashlight. Switch to the back camera.');
     if ('siren' in msg) setButton('siren', msg.siren, 'Siren');
     if ('torch' in msg) setButton('torch', msg.torch, 'Light');
     if (msg.type === 'siren') setButton('siren', msg.on, 'Siren');
     if (msg.type === 'torch') setButton('torch', msg.on, 'Light');
   });
+}
+
+function showBattery(level, charging) {
+  const colour = charging || level > 80 ? 'green' : level > 60 ? 'yellow' : level > 40 ? 'orange' : 'red';
+  const value = document.createElement('b');
+  value.className = colour;
+  value.textContent = (charging ? '⚡ ' : '') + Number(level) + '%' + (charging ? ' charging' : '');
+  $('battery').replaceChildren('Camera battery: ', value, charging ? '' : ', not charging');
+}
+
+// The red dot shows only while new video frames are actually arriving.
+function watchFrames() {
+  const video = $('video');
+  let last = 0;
+  const onFrame = () => { last = Date.now(); video.requestVideoFrameCallback(onFrame); };
+  video.requestVideoFrameCallback(onFrame);
+  setInterval(() => $('dot').hidden = video.paused || Date.now() - last > 2000, 500);
 }
 
 function setButton(id, on, name) {

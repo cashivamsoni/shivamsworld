@@ -58,7 +58,7 @@ html,body{overscroll-behavior:none}
       <div id="monBox" hidden>
         <div id="battery">Camera battery: waiting…</div>
         <button id="talk"></button><button id="siren"></button><button id="torch"></button>
-        <button id="sound"></button><button id="snap"></button>
+        <button id="sound"></button><button id="snap"></button><button id="saver"></button>
       </div>
       <button id="flip" hidden></button><button id="dim" hidden></button><button id="stop"></button>
     </div>
@@ -138,6 +138,7 @@ const ICONS = {
   snap: ['Photo', 'M3 8h4l2-3h6l2 3h4v12H3z M9 13a3 3 0 1 0 6 0a3 3 0 1 0-6 0'],
   flip: ['Flip', 'M4 10a8 8 0 0 1 14-4l2 2 M20 3v5h-5 M20 14a8 8 0 0 1-14 4l-2-2 M4 21v-5h5'],
   dim: ['Black', 'M20 14A8 8 0 1 1 10 4a7 7 0 0 0 10 10z'],
+  saver: ['HD', 'M12 3v12 M7 11l5 5 5-5 M5 21h14'],
   stop: ['Stop', 'M7 7h10v10H7z']
 };
 for (const [id, [name, path]] of Object.entries(ICONS))
@@ -148,7 +149,7 @@ const label = (id, text) => $(id).querySelector('span').textContent = text;
 async function getCamera() {
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = await navigator.mediaDevices.getUserMedia({
-    video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20 } },
+    video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 20 } },
     audio: { echoCancellation: true, noiseSuppression: true }
   });
   $('video').muted = true;
@@ -231,10 +232,28 @@ function dropSilent() {
   viewers.forEach((v, id) => { if (Date.now() - v.seen > 20000) dropViewer(id); });
 }
 
+// Sets what the camera phone uploads to this one viewer: about 360p in saver mode, else HD.
+async function applyQuality(v, saver) {
+  const pc = v.call.peerConnection;
+  const sender = pc && pc.getSenders().find(x => x.track && x.track.kind === 'video');
+  if (!sender) return;
+  const params = sender.getParameters();
+  const enc = params.encodings && params.encodings[0];
+  if (!enc) return;
+  const { width, height } = sender.track.getSettings();
+  const scale = saver ? Math.max(1, Math.min(width, height) / 360) : 1;
+  const bitrate = saver ? 400000 : 1500000;
+  if (enc.scaleResolutionDownBy === scale && enc.maxBitrate === bitrate) return;
+  enc.scaleResolutionDownBy = scale;
+  enc.maxBitrate = bitrate;
+  try { await sender.setParameters(params); } catch (e) {}
+}
+
 async function onCommand(c, msg) {
   const v = viewers.get(c.peer);
   if (!v || v.conn !== c) return;
   v.seen = Date.now();
+  if (msg.type === 'ping') applyQuality(v, msg.saver);
   if (msg.type === 'ping') c.send({ type: 'pong', siren: sirenOn, torch: torchOn, facing,
     level: battery && Math.round(battery.level * 100), charging: battery && battery.charging });
   if (msg.type === 'face' && ['user', 'environment'].includes(msg.facing)) await setFacing(msg.facing);
@@ -385,6 +404,17 @@ $('snap').onclick = () => {
   link.download = 'cctv-' + new Date().toISOString().replace(/[:.]/g, '-') + '.jpg';
   link.click();
 };
+function showSaver(on) {
+  $('saver').classList.toggle('on', on);
+  label('saver', on ? '360p' : 'HD');
+}
+showSaver(load('cctvSaver') === '1');
+$('saver').onclick = () => {
+  const on = !$('saver').classList.contains('on');
+  save('cctvSaver', on ? '1' : '');
+  showSaver(on);
+  send({ type: 'ping', saver: on });
+};
 $('video').onclick = () => $('video').play();
 $('talk').onpointerdown = e => { $('talk').setPointerCapture(e.pointerId); talk(true); };
 $('talk').onpointerup = $('talk').onpointercancel = () => talk(false);
@@ -401,7 +431,7 @@ setInterval(() => {
   }
   if (peer.disconnected) peer.reconnect();
   if (role !== 'mon' || !peer.open) return;
-  send({ type: 'ping' });
+  send({ type: 'ping', saver: load('cctvSaver') === '1' });
   if (Date.now() - lastSeen > 12000 && Date.now() - retryAt > 12000) connect(load('cctvPair') || $('pair').value.trim().toUpperCase());
 }, 3000);
 

@@ -79,6 +79,7 @@ const options = TURN.length
 
 let peer, conn, call, stream, mic, audioCtx, sirenNodes, wakeLock;
 const MAX_VIEWERS = 2;
+let camFacing = 'environment', switching = false, faceSent = false;
 const viewers = new Map();
 let battery, offline = false;
 let role, facing = 'environment', lastSeen = 0, retryAt = 0, torchOn = false, sirenOn = false;
@@ -162,7 +163,23 @@ async function getCamera() {
   });
 }
 
+async function setFacing(next) {
+  if (switching || next === facing) return;
+  switching = true;
+  const previous = facing;
+  facing = next;
+  try { await getCamera(); save('cctvFace', facing); }
+  catch (e) {
+    facing = previous;
+    try { await getCamera(); } catch (err) {}
+    status('Could not switch camera.');
+  }
+  switching = false;
+  send({ type: 'facing', facing });
+}
+
 async function startCamera() {
+  facing = load('cctvFace') || 'environment';
   show('cam');
   audioCtx = new AudioContext();   // created on tap, so the siren is allowed to play
   try { await getCamera(); }
@@ -218,8 +235,9 @@ async function onCommand(c, msg) {
   const v = viewers.get(c.peer);
   if (!v || v.conn !== c) return;
   v.seen = Date.now();
-  if (msg.type === 'ping') c.send({ type: 'pong', siren: sirenOn, torch: torchOn,
+  if (msg.type === 'ping') c.send({ type: 'pong', siren: sirenOn, torch: torchOn, facing,
     level: battery && Math.round(battery.level * 100), charging: battery && battery.charging });
+  if (msg.type === 'face' && ['user', 'environment'].includes(msg.facing)) await setFacing(msg.facing);
   if (msg.type === 'siren') { setSiren(msg.on); send({ type: 'siren', on: sirenOn }); }
   if (msg.type === 'torch') {
     const track = stream.getVideoTracks()[0];
@@ -255,6 +273,7 @@ async function startViewer() {
   if (code.length !== 8) return alert('Enter the 8-character code shown on the camera phone.');
   save('cctvPair', code);
   show('mon');
+  $('flip').hidden = false;
   audioCtx = new AudioContext();
   $('monBox').hidden = false;
   try {
@@ -288,13 +307,19 @@ function connect(code) {
   if (conn) conn.close();
   status('Connecting…');
   const c = conn = peer.connect(PREFIX + code, { reliable: true });
-  c.on('open', () => lastSeen = Date.now());
+  c.on('open', () => { lastSeen = Date.now(); faceSent = false; });
   c.on('data', msg => {
     lastSeen = Date.now();
     if (msg.type === 'full') { lastSeen = 0; return status('Two viewers are already watching. Retrying…'); }
     if (offline) { offline = false; status('Live'); }
     if (msg.level !== undefined) $('battery').textContent = 'Camera battery: ' + msg.level + '%' +
       (msg.charging ? ', charging' : ', NOT charging');
+    if (msg.facing) camFacing = msg.facing;
+    if (msg.type === 'pong' && !faceSent) {   // re-apply this viewer's choice after connecting
+      faceSent = true;
+      const want = load('cctvWant');
+      if (want && want !== camFacing) send({ type: 'face', facing: want });
+    }
     if (msg.type === 'notorch') return status('This camera has no flashlight. Switch to the back camera.');
     if ('siren' in msg) setButton('siren', msg.siren, 'Siren');
     if ('torch' in msg) setButton('torch', msg.torch, 'Light');
@@ -332,9 +357,14 @@ window.addEventListener('beforeunload', e => {
   if (role === 'cam') { e.preventDefault(); e.returnValue = ''; }
 });
 document.addEventListener('pointerdown', () => { if (audioCtx) audioCtx.resume(); });
-$('flip').onclick = async () => {
-  facing = facing === 'environment' ? 'user' : 'environment';
-  try { await getCamera(); } catch (e) { status('Could not switch camera.'); }
+$('flip').onclick = () => {
+  if (role === 'mon') {
+    const next = camFacing === 'environment' ? 'user' : 'environment';
+    save('cctvWant', next);
+    return send({ type: 'face', facing: next });
+  }
+  if (viewers.size) return status('A viewer is connected, so flip from the viewer phone.');
+  setFacing(facing === 'environment' ? 'user' : 'environment');
 };
 $('siren').onclick = () => send({ type: 'siren', on: !$('siren').classList.contains('on') });
 $('torch').onclick = () => send({ type: 'torch', on: !$('torch').classList.contains('on') });

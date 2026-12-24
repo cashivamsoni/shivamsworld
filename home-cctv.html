@@ -25,7 +25,7 @@ small{color:var(--mute)}
 .bar{display:flex;flex-wrap:wrap;justify-content:center;gap:4px;margin-top:8px}
 #monBox{display:contents}
 #battery{width:100%;text-align:center;font-size:.85rem;color:var(--mute)}
-.bar button{width:52px;margin:0;padding:0;background:none;color:var(--ink);font-size:.7rem;font-weight:500;user-select:none;-webkit-user-select:none}
+.bar button{flex:1 1 0;min-width:0;max-width:56px;white-space:nowrap;margin:0;padding:0;background:none;color:var(--ink);font-size:.7rem;font-weight:500;user-select:none;-webkit-user-select:none}
 .bar svg{display:block;width:44px;height:44px;margin:0 auto 2px;padding:11px;border-radius:50%;background:var(--main);fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .bar button.on svg{background:var(--alert)}
 .bar button:disabled{opacity:.4}
@@ -48,6 +48,9 @@ html,body{overscroll-behavior:none}
 @media (prefers-reduced-motion:reduce){#dot{animation:none}}
 .green{color:#2b8a3e}.yellow{color:#946800}.orange{color:#c2410c}.red{color:#c92a2a}
 @media (prefers-color-scheme:dark){.green{color:#51cf66}.yellow{color:#ffd43b}.orange{color:#ff922b}.red{color:#ff6b6b}}
+.bar svg{width:100%;max-width:44px;height:auto;aspect-ratio:1;padding:9px}
+.bolt{width:1em;height:1em;vertical-align:-.12em;margin-right:3px;fill:currentColor}
+@media (max-width:420px){body{padding:8px}section{padding:10px}.bar{gap:3px}.bar button{font-size:.65rem}}
 </style>
 </head>
 <body>
@@ -361,7 +364,9 @@ function showBattery(level, charging) {
   const colour = charging || level > 80 ? 'green' : level > 60 ? 'yellow' : level > 40 ? 'orange' : 'red';
   const value = document.createElement('b');
   value.className = colour;
-  value.textContent = (charging ? '⚡ ' : '') + Number(level) + '%' + (charging ? ' charging' : '');
+  value.textContent = Number(level) + '%' + (charging ? ' charging' : '');
+  if (charging) value.insertAdjacentHTML('afterbegin',
+    '<svg class="bolt" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>');
   $('battery').replaceChildren('Camera battery: ', value, charging ? '' : ', not charging');
 }
 

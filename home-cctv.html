@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Home CCTV</title>
+<style>
+:root{--bg:#eef1f4;--card:#fff;--ink:#15232d;--mute:#5b6b76;--main:#0b7285;--alert:#d6336c}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1a21;--card:#1a2932;--ink:#e8f0f3;--mute:#9db0bb;--main:#1098ad}}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:520px;margin:auto}
+h1{font-size:1.4rem;margin:0 0 12px}
+section{background:var(--card);border-radius:14px;padding:14px;margin-bottom:12px}
+button,input{width:100%;font:inherit;padding:13px;border-radius:10px;border:0;margin-top:8px}
+button{background:var(--main);color:#fff;font-weight:600;touch-action:manipulation}
+input{background:var(--bg);color:var(--ink);text-align:center;letter-spacing:4px;text-transform:uppercase}
+button.on{background:var(--alert)}
+.row{display:flex;gap:8px}
+video{width:100%;background:#000;border-radius:10px;aspect-ratio:3/4;max-height:62vh;object-fit:contain}
+#code{font-size:2rem;font-weight:700;letter-spacing:5px;text-align:center;user-select:all}
+#status{font-weight:600}
+small{color:var(--mute)}
+[hidden]{display:none!important}
+#talk{padding:22px;user-select:none;-webkit-user-select:none;touch-action:none}
+</style>
+</head>
+<body>
+<main>
+  <h1>Home CCTV</h1>
+
+  <section id="home">
+    <button id="asCam">Use this phone as camera</button>
+    <hr style="margin:18px 0;opacity:.2">
+    <input id="pair" maxlength="8" placeholder="CAMERA CODE" autocomplete="off">
+    <button id="asMon">Watch the camera</button>
+  </section>
+
+  <section id="app" hidden>
+    <div id="status">Starting…</div>
+    <div id="codeBox" hidden>
+      <div id="code"></div>
+      <small>Type this code on the other phone. Keep this page open, the screen on and the charger plugged in.</small>
+    </div>
+    <video id="video" autoplay playsinline></video>
+    <audio id="voice" autoplay></audio>
+
+    <div id="monBox" hidden>
+      <button id="talk">Hold to talk</button>
+      <div class="row">
+        <button id="siren">Siren on</button>
+        <button id="torch">Flashlight on</button>
+      </div>
+      <button id="sound">Mute sound</button>
+    </div>
+    <button id="flip" hidden>Switch front/back camera</button>
+    <button id="stop">Stop</button>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+// For reliable mobile-data use, paste your TURN server list between these brackets.
+const TURN = [];
+
+const PREFIX = 'sscctv-';
+const $ = id => document.getElementById(id);
+const options = TURN.length
+  ? { config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, ...TURN] } }
+  : {};
+
+let peer, conn, call, stream, mic, audioCtx, sirenNodes, wakeLock;
+let role, facing = 'environment', lastSeen = 0, retryAt = 0, torchOn = false, sirenOn = false;
+
+const status = text => $('status').textContent = text;
+const send = msg => { if (conn && conn.open) conn.send(msg); };
+const save = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+const load = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+
+function newCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  return [...crypto.getRandomValues(new Uint8Array(8))].map(n => chars[n % 32]).join('');
+}
+
+async function keepAwake() {
+  try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
+}
+
+function show(r) {
+  role = r;
+  $('home').hidden = true;
+  $('app').hidden = false;
+  keepAwake();
+}
+
+/* ---------- Camera phone ---------- */
+async function getCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20 } },
+    audio: { echoCancellation: true, noiseSuppression: true }
+  });
+  $('video').muted = true;
+  $('video').srcObject = stream;
+  torchOn = false;
+  send({ type: 'torch', on: false });
+  if (call && call.peerConnection) {
+    for (const sender of call.peerConnection.getSenders()) {
+      const track = sender.track && stream.getTracks().find(t => t.kind === sender.track.kind);
+      if (track) sender.replaceTrack(track);
+    }
+  }
+}
+
+async function startCamera() {
+  show('cam');
+  audioCtx = new AudioContext();   // created on tap, so the siren is allowed to play
+  try { await getCamera(); }
+  catch (e) { return status('Allow camera and microphone, then tap Stop and try again.'); }
+
+  let code = load('cctvCode');
+  if (!code) { code = newCode(); save('cctvCode', code); }
+  $('code').textContent = code;
+  $('codeBox').hidden = $('flip').hidden = false;
+
+  peer = new Peer(PREFIX + code, options);
+  peer.on('open', () => status('Camera ready. Waiting for viewer.'));
+  peer.on('connection', c => {
+    c.on('open', () => {
+      if (conn && conn !== c) conn.close();
+      if (call) call.close();
+      conn = c;
+      lastSeen = Date.now();
+      call = peer.call(c.peer, stream);
+      call.on('stream', remote => { $('voice').srcObject = remote; $('voice').play().catch(() => {}); });
+      status('Viewer connected.');
+    });
+    c.on('data', msg => c === conn && onCommand(msg));
+    c.on('close', () => { if (c === conn) status('Viewer left. Waiting.'); });
+  });
+  peer.on('error', e => status('Connection problem: ' + e.type));
+}
+
+async function onCommand(msg) {
+  lastSeen = Date.now();
+  if (msg.type === 'ping') send({ type: 'pong', siren: sirenOn, torch: torchOn });
+  if (msg.type === 'siren') { setSiren(msg.on); send({ type: 'siren', on: sirenOn }); }
+  if (msg.type === 'torch') {
+    const track = stream.getVideoTracks()[0];
+    try {
+      if (!track.getCapabilities().torch) throw 0;
+      await track.applyConstraints({ advanced: [{ torch: msg.on }] });
+      torchOn = msg.on;
+      send({ type: 'torch', on: torchOn });
+    } catch (e) { send({ type: 'notorch' }); }
+  }
+}
+
+function setSiren(on) {
+  if (on === sirenOn) return;
+  sirenOn = on;
+  if (!on) return sirenNodes.forEach(n => n.stop());
+  audioCtx.resume();
+  const tone = audioCtx.createOscillator(), sweep = audioCtx.createOscillator(), depth = audioCtx.createGain();
+  tone.type = 'square';
+  tone.frequency.value = 900;
+  sweep.frequency.value = 1.5;
+  depth.gain.value = 400;
+  sweep.connect(depth).connect(tone.frequency);
+  tone.connect(audioCtx.destination);
+  tone.start();
+  sweep.start();
+  sirenNodes = [tone, sweep];
+}
+
+/* ---------- Viewer phone ---------- */
+async function startViewer() {
+  const code = $('pair').value.trim().toUpperCase();
+  if (code.length !== 8) return alert('Enter the 8-character code shown on the camera phone.');
+  save('cctvPair', code);
+  show('mon');
+  $('monBox').hidden = false;
+  try {
+    mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    mic.getAudioTracks()[0].enabled = false;
+  } catch (e) { $('talk').textContent = 'Microphone blocked'; $('talk').disabled = true; }
+
+  peer = new Peer(options);
+  peer.on('open', () => connect(code));
+  peer.on('call', incoming => {
+    call = incoming;
+    call.answer(mic);
+    call.on('stream', remote => {
+      $('video').srcObject = remote;
+      $('video').play().catch(() => status('Tap the video to start it.'));
+      status('Live');
+    });
+  });
+  peer.on('error', e => status(e.type === 'peer-unavailable'
+    ? 'Camera not found. Check the code. Retrying…'
+    : 'Connection problem: ' + e.type + '. Retrying…'));
+}
+
+function connect(code) {
+  retryAt = Date.now();
+  if (call) call.close();
+  if (conn) conn.close();
+  status('Connecting…');
+  const c = conn = peer.connect(PREFIX + code, { reliable: true });
+  c.on('open', () => lastSeen = Date.now());
+  c.on('data', msg => {
+    lastSeen = Date.now();
+    if (msg.type === 'notorch') return status('This camera has no flashlight. Switch to the back camera.');
+    if ('siren' in msg) setButton('siren', msg.siren, 'Siren');
+    if ('torch' in msg) setButton('torch', msg.torch, 'Flashlight');
+    if (msg.type === 'siren') setButton('siren', msg.on, 'Siren');
+    if (msg.type === 'torch') setButton('torch', msg.on, 'Flashlight');
+  });
+}
+
+function setButton(id, on, name) {
+  $(id).classList.toggle('on', on);
+  $(id).textContent = name + (on ? ' off' : ' on');
+}
+
+function talk(on) {
+  if (!mic) return;
+  mic.getAudioTracks()[0].enabled = on;
+  $('video').muted = on || $('sound').classList.contains('on');   // no echo while talking
+  $('talk').classList.toggle('on', on);
+  $('talk').textContent = on ? 'Talking… release to stop' : 'Hold to talk';
+}
+
+/* ---------- Buttons and reconnection ---------- */
+$('asCam').onclick = startCamera;
+$('asMon').onclick = startViewer;
+$('pair').value = load('cctvPair') || '';
+$('stop').onclick = () => location.reload();
+$('flip').onclick = async () => {
+  facing = facing === 'environment' ? 'user' : 'environment';
+  try { await getCamera(); } catch (e) { status('Could not switch camera.'); }
+};
+$('siren').onclick = () => send({ type: 'siren', on: !$('siren').classList.contains('on') });
+$('torch').onclick = () => send({ type: 'torch', on: !$('torch').classList.contains('on') });
+$('sound').onclick = () => {
+  const muted = $('sound').classList.toggle('on');
+  $('video').muted = muted;
+  $('sound').textContent = muted ? 'Unmute sound' : 'Mute sound';
+};
+$('video').onclick = () => $('video').play();
+$('talk').onpointerdown = e => { $('talk').setPointerCapture(e.pointerId); talk(true); };
+$('talk').onpointerup = $('talk').onpointercancel = () => talk(false);
+$('talk').oncontextmenu = e => e.preventDefault();
+
+setInterval(() => {
+  if (!peer) return;
+  if (peer.disconnected && !peer.destroyed) peer.reconnect();
+  if (role !== 'mon' || !peer.open) return;
+  send({ type: 'ping' });
+  if (Date.now() - lastSeen > 12000 && Date.now() - retryAt > 12000) connect(load('cctvPair') || $('pair').value.trim().toUpperCase());
+}, 3000);
+
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden || !role) return;
+  keepAwake();
+  if (role === 'cam' && stream && stream.getTracks().some(t => t.readyState === 'ended')) await getCamera();
+});
+</script>
+</body>
+</html>

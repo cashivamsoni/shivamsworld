@@ -17,12 +17,19 @@ button{background:var(--main);color:#fff;font-weight:600;touch-action:manipulati
 input{background:var(--bg);color:var(--ink);text-align:center;letter-spacing:4px;text-transform:uppercase}
 button.on{background:var(--alert)}
 .row{display:flex;gap:8px}
-video{width:100%;background:#000;border-radius:10px;aspect-ratio:3/4;max-height:62vh;object-fit:contain}
+video{width:100%;background:#000;border-radius:10px;aspect-ratio:3/4;max-height:72vh;object-fit:contain}
 #code{font-size:2rem;font-weight:700;letter-spacing:5px;text-align:center;user-select:all}
 #status{font-weight:600}
 small{color:var(--mute)}
 [hidden]{display:none!important}
-#talk{padding:22px;user-select:none;-webkit-user-select:none;touch-action:none}
+.bar{display:flex;flex-wrap:wrap;justify-content:center;gap:4px;margin-top:8px}
+#monBox{display:contents}
+#battery{width:100%;text-align:center;font-size:.85rem;color:var(--mute)}
+.bar button{width:52px;margin:0;padding:0;background:none;color:var(--ink);font-size:.7rem;font-weight:500;user-select:none;-webkit-user-select:none}
+.bar svg{display:block;width:44px;height:44px;margin:0 auto 2px;padding:11px;border-radius:50%;background:var(--main);fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.bar button.on svg{background:var(--alert)}
+.bar button:disabled{opacity:.4}
+#talk{touch-action:none}
 html,body{overscroll-behavior:none}
 #dark{position:fixed;inset:0;background:#000;color:#555;display:grid;place-items:center;touch-action:none}
 </style>
@@ -47,19 +54,14 @@ html,body{overscroll-behavior:none}
     <video id="video" autoplay playsinline></video>
     <audio id="voice" autoplay></audio>
 
-    <div id="monBox" hidden>
-      <div id="battery">Camera battery: waiting…</div>
-      <button id="talk">Hold to talk</button>
-      <button id="snap">Save snapshot</button>
-      <div class="row">
-        <button id="siren">Siren on</button>
-        <button id="torch">Flashlight on</button>
+    <div class="bar">
+      <div id="monBox" hidden>
+        <div id="battery">Camera battery: waiting…</div>
+        <button id="talk"></button><button id="siren"></button><button id="torch"></button>
+        <button id="sound"></button><button id="snap"></button>
       </div>
-      <button id="sound">Mute sound</button>
+      <button id="flip" hidden></button><button id="dim" hidden></button><button id="stop"></button>
     </div>
-    <button id="flip" hidden>Switch front/back camera</button>
-    <button id="dim" hidden>Black screen (saves battery)</button>
-    <button id="stop">Stop</button>
   </section>
 </main>
 <div id="dark" hidden>Camera is on. Double-tap to show.</div>
@@ -76,11 +78,16 @@ const options = TURN.length
   : {};
 
 let peer, conn, call, stream, mic, audioCtx, sirenNodes, wakeLock;
+const MAX_VIEWERS = 2;
+const viewers = new Map();
 let battery, offline = false;
 let role, facing = 'environment', lastSeen = 0, retryAt = 0, torchOn = false, sirenOn = false;
 
 const status = text => $('status').textContent = text;
-const send = msg => { if (conn && conn.open) conn.send(msg); };
+const send = msg => {
+  const list = role === 'cam' ? [...viewers.values()].map(v => v.conn) : [conn];
+  list.forEach(c => { if (c && c.open) c.send(msg); });
+};
 const save = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
 const load = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
 
@@ -122,6 +129,20 @@ function show(r) {
   keepAwake();
 }
 
+const ICONS = {
+  talk: ['Talk', 'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0 M12 18v3'],
+  siren: ['Siren', 'M7 18v-6a5 5 0 0 1 10 0v6 M4 21h16 M12 2v2 M4 6l2 1 M20 6l-2 1'],
+  torch: ['Light', 'M7 3h10v4l-3 4v10h-4V11L7 7z M7 7h10'],
+  sound: ['Sound', 'M4 9h4l5-4v14l-5-4H4z M17 9a4 4 0 0 1 0 6'],
+  snap: ['Photo', 'M3 8h4l2-3h6l2 3h4v12H3z M9 13a3 3 0 1 0 6 0a3 3 0 1 0-6 0'],
+  flip: ['Flip', 'M4 10a8 8 0 0 1 14-4l2 2 M20 3v5h-5 M20 14a8 8 0 0 1-14 4l-2-2 M4 21v-5h5'],
+  dim: ['Black', 'M20 14A8 8 0 1 1 10 4a7 7 0 0 0 10 10z'],
+  stop: ['Stop', 'M7 7h10v10H7z']
+};
+for (const [id, [name, path]] of Object.entries(ICONS))
+  $(id).innerHTML = '<svg viewBox="0 0 24 24"><path d="' + path + '"/></svg><span>' + name + '</span>';
+const label = (id, text) => $(id).querySelector('span').textContent = text;
+
 /* ---------- Camera phone ---------- */
 async function getCamera() {
   if (stream) stream.getTracks().forEach(t => t.stop());
@@ -133,12 +154,12 @@ async function getCamera() {
   $('video').srcObject = stream;
   torchOn = false;
   send({ type: 'torch', on: false });
-  if (call && call.peerConnection) {
-    for (const sender of call.peerConnection.getSenders()) {
+  viewers.forEach(v => {
+    for (const sender of v.call.peerConnection ? v.call.peerConnection.getSenders() : []) {
       const track = sender.track && stream.getTracks().find(t => t.kind === sender.track.kind);
       if (track) sender.replaceTrack(track);
     }
-  }
+  });
 }
 
 async function startCamera() {
@@ -156,28 +177,48 @@ async function startCamera() {
 }
 
 function openCameraPeer(code) {
-
+  viewers.forEach((v, id) => dropViewer(id));
   peer = new Peer(PREFIX + code, options);
-  peer.on('open', () => status('Camera ready. Waiting for viewer.'));
+  peer.on('open', () => countViewers());
   peer.on('connection', c => {
     c.on('open', () => {
-      if (conn && conn !== c) conn.close();
-      if (call) call.close();
-      conn = c;
-      lastSeen = Date.now();
-      call = peer.call(c.peer, stream);
-      call.on('stream', remote => { $('voice').srcObject = remote; $('voice').play().catch(() => {}); });
-      status('Viewer connected.');
+      dropViewer(c.peer);
+      dropSilent();
+      if (viewers.size >= MAX_VIEWERS) return c.send({ type: 'full' });
+      const v = { conn: c, call: peer.call(c.peer, stream), audio: new Audio(), seen: Date.now() };
+      v.call.on('stream', remote => { v.audio.srcObject = remote; v.audio.play().catch(() => {}); });
+      viewers.set(c.peer, v);
+      countViewers();
     });
-    c.on('data', msg => c === conn && onCommand(msg));
-    c.on('close', () => { if (c === conn) status('Viewer left. Waiting.'); });
+    c.on('data', msg => onCommand(c, msg));
+    c.on('close', () => { if (viewers.get(c.peer)?.conn === c) dropViewer(c.peer); });
   });
   peer.on('error', e => status('Connection problem: ' + e.type));
 }
 
-async function onCommand(msg) {
-  lastSeen = Date.now();
-  if (msg.type === 'ping') send({ type: 'pong', siren: sirenOn, torch: torchOn,
+function countViewers() {
+  status(viewers.size ? 'Viewers connected: ' + viewers.size + ' of ' + MAX_VIEWERS : 'Camera ready. Waiting for viewer.');
+}
+
+function dropViewer(id) {
+  const v = viewers.get(id);
+  if (!v) return;
+  viewers.delete(id);
+  v.call.close();
+  v.conn.close();
+  v.audio.srcObject = null;
+  countViewers();
+}
+
+function dropSilent() {
+  viewers.forEach((v, id) => { if (Date.now() - v.seen > 20000) dropViewer(id); });
+}
+
+async function onCommand(c, msg) {
+  const v = viewers.get(c.peer);
+  if (!v || v.conn !== c) return;
+  v.seen = Date.now();
+  if (msg.type === 'ping') c.send({ type: 'pong', siren: sirenOn, torch: torchOn,
     level: battery && Math.round(battery.level * 100), charging: battery && battery.charging });
   if (msg.type === 'siren') { setSiren(msg.on); send({ type: 'siren', on: sirenOn }); }
   if (msg.type === 'torch') {
@@ -187,7 +228,7 @@ async function onCommand(msg) {
       await track.applyConstraints({ advanced: [{ torch: msg.on }] });
       torchOn = msg.on;
       send({ type: 'torch', on: torchOn });
-    } catch (e) { send({ type: 'notorch' }); }
+    } catch (e) { c.send({ type: 'notorch' }); }
   }
 }
 
@@ -219,7 +260,7 @@ async function startViewer() {
   try {
     mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
     mic.getAudioTracks()[0].enabled = false;
-  } catch (e) { $('talk').textContent = 'Microphone blocked'; $('talk').disabled = true; }
+  } catch (e) { $('talk').title = 'Microphone blocked'; label('talk', 'No mic'); $('talk').disabled = true; }
 
   openViewerPeer(code);
 }
@@ -250,20 +291,21 @@ function connect(code) {
   c.on('open', () => lastSeen = Date.now());
   c.on('data', msg => {
     lastSeen = Date.now();
+    if (msg.type === 'full') { lastSeen = 0; return status('Two viewers are already watching. Retrying…'); }
     if (offline) { offline = false; status('Live'); }
     if (msg.level !== undefined) $('battery').textContent = 'Camera battery: ' + msg.level + '%' +
       (msg.charging ? ', charging' : ', NOT charging');
     if (msg.type === 'notorch') return status('This camera has no flashlight. Switch to the back camera.');
     if ('siren' in msg) setButton('siren', msg.siren, 'Siren');
-    if ('torch' in msg) setButton('torch', msg.torch, 'Flashlight');
+    if ('torch' in msg) setButton('torch', msg.torch, 'Light');
     if (msg.type === 'siren') setButton('siren', msg.on, 'Siren');
-    if (msg.type === 'torch') setButton('torch', msg.on, 'Flashlight');
+    if (msg.type === 'torch') setButton('torch', msg.on, 'Light');
   });
 }
 
 function setButton(id, on, name) {
   $(id).classList.toggle('on', on);
-  $(id).textContent = name + (on ? ' off' : ' on');
+  label(id, name);
 }
 
 function talk(on) {
@@ -271,7 +313,7 @@ function talk(on) {
   mic.getAudioTracks()[0].enabled = on;
   $('video').muted = on || $('sound').classList.contains('on');   // no echo while talking
   $('talk').classList.toggle('on', on);
-  $('talk').textContent = on ? 'Talking… release to stop' : 'Hold to talk';
+  label('talk', on ? 'Talking' : 'Talk');
 }
 
 /* ---------- Buttons and reconnection ---------- */
@@ -299,7 +341,7 @@ $('torch').onclick = () => send({ type: 'torch', on: !$('torch').classList.conta
 $('sound').onclick = () => {
   const muted = $('sound').classList.toggle('on');
   $('video').muted = muted;
-  $('sound').textContent = muted ? 'Unmute sound' : 'Mute sound';
+  label('sound', muted ? 'Muted' : 'Sound');
 };
 $('snap').onclick = () => {
   const v = $('video');
@@ -321,6 +363,7 @@ $('talk').oncontextmenu = e => e.preventDefault();
 setInterval(() => {
   if (!peer) return;
   checkOffline();
+  if (role === 'cam') dropSilent();
   if (peer.destroyed) {            // start afresh after a fatal network error
     if (role === 'cam') openCameraPeer(load('cctvCode'));
     else openViewerPeer(load('cctvPair'));

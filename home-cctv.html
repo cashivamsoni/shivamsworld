@@ -23,6 +23,8 @@ video{width:100%;background:#000;border-radius:10px;aspect-ratio:3/4;max-height:
 small{color:var(--mute)}
 [hidden]{display:none!important}
 #talk{padding:22px;user-select:none;-webkit-user-select:none;touch-action:none}
+html,body{overscroll-behavior:none}
+#dark{position:fixed;inset:0;background:#000;color:#555;display:grid;place-items:center;touch-action:none}
 </style>
 </head>
 <body>
@@ -54,9 +56,11 @@ small{color:var(--mute)}
       <button id="sound">Mute sound</button>
     </div>
     <button id="flip" hidden>Switch front/back camera</button>
+    <button id="dim" hidden>Black screen (saves battery)</button>
     <button id="stop">Stop</button>
   </section>
 </main>
+<div id="dark" hidden>Camera is on. Double-tap to show.</div>
 
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
@@ -83,7 +87,10 @@ function newCode() {
 }
 
 async function keepAwake() {
-  try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => { if (role && !document.hidden) keepAwake(); });
+  } catch (e) {}
 }
 
 function show(r) {
@@ -121,7 +128,12 @@ async function startCamera() {
   let code = load('cctvCode');
   if (!code) { code = newCode(); save('cctvCode', code); }
   $('code').textContent = code;
-  $('codeBox').hidden = $('flip').hidden = false;
+  $('codeBox').hidden = $('flip').hidden = $('dim').hidden = false;
+  save('cctvMode', 'cam');
+  openCameraPeer(code);
+}
+
+function openCameraPeer(code) {
 
   peer = new Peer(PREFIX + code, options);
   peer.on('open', () => status('Camera ready. Waiting for viewer.'));
@@ -185,6 +197,10 @@ async function startViewer() {
     mic.getAudioTracks()[0].enabled = false;
   } catch (e) { $('talk').textContent = 'Microphone blocked'; $('talk').disabled = true; }
 
+  openViewerPeer(code);
+}
+
+function openViewerPeer(code) {
   peer = new Peer(options);
   peer.on('open', () => connect(code));
   peer.on('call', incoming => {
@@ -235,7 +251,18 @@ function talk(on) {
 $('asCam').onclick = startCamera;
 $('asMon').onclick = startViewer;
 $('pair').value = load('cctvPair') || '';
-$('stop').onclick = () => location.reload();
+$('stop').onclick = () => {
+  if (role === 'cam' && !confirm('Stop the camera?')) return;
+  save('cctvMode', '');
+  role = null;
+  location.reload();
+};
+$('dim').onclick = () => $('dark').hidden = false;
+$('dark').ondblclick = () => $('dark').hidden = true;
+window.addEventListener('beforeunload', e => {
+  if (role === 'cam') { e.preventDefault(); e.returnValue = ''; }
+});
+document.addEventListener('pointerdown', () => { if (audioCtx) audioCtx.resume(); });
 $('flip').onclick = async () => {
   facing = facing === 'environment' ? 'user' : 'environment';
   try { await getCamera(); } catch (e) { status('Could not switch camera.'); }
@@ -254,7 +281,12 @@ $('talk').oncontextmenu = e => e.preventDefault();
 
 setInterval(() => {
   if (!peer) return;
-  if (peer.disconnected && !peer.destroyed) peer.reconnect();
+  if (peer.destroyed) {            // start afresh after a fatal network error
+    if (role === 'cam') openCameraPeer(load('cctvCode'));
+    else openViewerPeer(load('cctvPair'));
+    return;
+  }
+  if (peer.disconnected) peer.reconnect();
   if (role !== 'mon' || !peer.open) return;
   send({ type: 'ping' });
   if (Date.now() - lastSeen > 12000 && Date.now() - retryAt > 12000) connect(load('cctvPair') || $('pair').value.trim().toUpperCase());
@@ -265,6 +297,7 @@ document.addEventListener('visibilitychange', async () => {
   keepAwake();
   if (role === 'cam' && stream && stream.getTracks().some(t => t.readyState === 'ended')) await getCamera();
 });
+if (load('cctvMode') === 'cam') startCamera();   // resume after a reload or restart
 </script>
 </body>
 </html>

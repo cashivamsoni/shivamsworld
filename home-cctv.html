@@ -351,6 +351,12 @@ function connect(code) {
     if (msg.type === 'full') { lastSeen = 0; return status('Two viewers are already watching. Retrying…'); }
     if (offline) { offline = false; status('Live'); }
     if (typeof msg.level === 'number') showBattery(msg.level, msg.charging);
+    if (msg.facing) camFacing = msg.facing;
+    if (msg.type === 'pong' && !faceSent) {   // re-apply this viewer's choice after connecting
+      faceSent = true;
+      const want = load('cctvWant');
+      if (want && want !== camFacing) send({ type: 'face', facing: want });
+    }
     if (msg.type === 'notorch') return status('This camera has no flashlight. Switch to the back camera.');
     if ('siren' in msg) setButton('siren', msg.siren, 'Siren');
     if ('torch' in msg) setButton('torch', msg.torch, 'Light');
